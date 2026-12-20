@@ -107,6 +107,7 @@ export const NoteCanvas: React.FC<NoteCanvasProps> = ({ onSave, onCancel, isSavi
   const [isPhotoModalOpen, setIsPhotoModalOpen] = useState<boolean>(false);
   const [backgroundImage, setBackgroundImage] = useState<CanvasBackgroundImage | null>(null);
 
+  const canvasContainerRef = useRef<View>(null);
   const currentStrokePoints = useRef<CanvasPoint[]>([]);
   const [activePoints, setActivePoints] = useState<CanvasPoint[]>([]);
   const canvasSizeRef = useRef<{ width: number; height: number }>({ width: 360, height: 460 });
@@ -136,11 +137,81 @@ export const NoteCanvas: React.FC<NoteCanvasProps> = ({ onSave, onCancel, isSavi
   const activeLayerIdRef = useRef<string>(activeLayerId);
   activeLayerIdRef.current = activeLayerId;
 
+  // Obtiene coordenadas precisas relativas al lienzo en Web y Móvil
+  const getPointFromEvent = (evt: GestureResponderEvent): CanvasPoint => {
+    const nativeEvt = evt.nativeEvent as any;
+    if (Platform.OS === 'web' && canvasContainerRef.current) {
+      const node = canvasContainerRef.current as any;
+      if (node && typeof node.getBoundingClientRect === 'function') {
+        const rect = node.getBoundingClientRect();
+        const clientX =
+          nativeEvt.clientX ??
+          (nativeEvt.touches && nativeEvt.touches[0] ? nativeEvt.touches[0].clientX : nativeEvt.pageX);
+        const clientY =
+          nativeEvt.clientY ??
+          (nativeEvt.touches && nativeEvt.touches[0] ? nativeEvt.touches[0].clientY : nativeEvt.pageY);
+
+        if (typeof clientX === 'number' && typeof clientY === 'number') {
+          return {
+            x: Math.max(0, Math.min(clientX - rect.left, rect.width)),
+            y: Math.max(0, Math.min(clientY - rect.top, rect.height)),
+          };
+        }
+      }
+    }
+    return {
+      x: evt.nativeEvent.locationX,
+      y: evt.nativeEvent.locationY,
+    };
+  };
+
+  const finishCurrentStroke = () => {
+    const currentActiveLayer = layersRef.current.find(
+      (l) => l.id === activeLayerIdRef.current
+    );
+    if (currentActiveLayer?.locked || (currentActiveLayer && !currentActiveLayer.visible)) {
+      currentStrokePoints.current = [];
+      setActivePoints([]);
+      return;
+    }
+
+    const pts = currentStrokePoints.current;
+    if (pts.length > 0) {
+      const type = isEraserRef.current ? 'eraser' : brushTypeRef.current;
+      const col = isEraserRef.current ? '#000000' : currentColorRef.current;
+      const sz = isEraserRef.current
+        ? Math.max(currentSizeRef.current * 2.2, 18)
+        : currentSizeRef.current;
+
+      const strokeOpacity =
+        type === 'highlighter' ? 0.38 : type === 'brush' ? 0.8 : 1.0;
+
+      const newStroke: CanvasStroke = {
+        id: `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        points: [...pts],
+        color: col,
+        size: sz,
+        isEraser: isEraserRef.current,
+        opacity: strokeOpacity,
+        brushType: type,
+        layerId: activeLayerIdRef.current,
+      };
+
+      setUndoStack((prev) => [...prev, strokesRef.current]);
+      setRedoStack([]);
+      setStrokes((prev) => [...prev, newStroke]);
+      currentStrokePoints.current = [];
+      setActivePoints([]);
+    }
+  };
+
   // PanResponder con filtrado de micro-temblores y respuesta táctil inmediata
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
       onPanResponderGrant: (evt: GestureResponderEvent) => {
         const currentActiveLayer = layersRef.current.find(
           (l) => l.id === activeLayerIdRef.current
@@ -160,8 +231,7 @@ export const NoteCanvas: React.FC<NoteCanvasProps> = ({ onSave, onCancel, isSavi
           return;
         }
 
-        const { locationX, locationY } = evt.nativeEvent;
-        const initialPoint = { x: locationX, y: locationY };
+        const initialPoint = getPointFromEvent(evt);
         currentStrokePoints.current = [initialPoint];
         setActivePoints([initialPoint]);
       },
@@ -173,10 +243,9 @@ export const NoteCanvas: React.FC<NoteCanvasProps> = ({ onSave, onCancel, isSavi
           return;
         }
 
-        const { locationX, locationY } = evt.nativeEvent;
         const pts = currentStrokePoints.current;
         const lastPt = pts.length > 0 ? pts[pts.length - 1] : undefined;
-        const newPt = { x: locationX, y: locationY };
+        const newPt = getPointFromEvent(evt);
 
         if (shouldAddPoint(lastPt, newPt, 2.0)) {
           pts.push(newPt);
@@ -184,43 +253,10 @@ export const NoteCanvas: React.FC<NoteCanvasProps> = ({ onSave, onCancel, isSavi
         }
       },
       onPanResponderRelease: () => {
-        const currentActiveLayer = layersRef.current.find(
-          (l) => l.id === activeLayerIdRef.current
-        );
-        if (currentActiveLayer?.locked || (currentActiveLayer && !currentActiveLayer.visible)) {
-          currentStrokePoints.current = [];
-          setActivePoints([]);
-          return;
-        }
-
-        const pts = currentStrokePoints.current;
-        if (pts.length > 0) {
-          const type = isEraserRef.current ? 'eraser' : brushTypeRef.current;
-          const col = isEraserRef.current ? '#000000' : currentColorRef.current;
-          const sz = isEraserRef.current
-            ? Math.max(currentSizeRef.current * 2.2, 18)
-            : currentSizeRef.current;
-
-          const strokeOpacity =
-            type === 'highlighter' ? 0.38 : type === 'brush' ? 0.8 : 1.0;
-
-          const newStroke: CanvasStroke = {
-            id: `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-            points: [...pts],
-            color: col,
-            size: sz,
-            isEraser: isEraserRef.current,
-            opacity: strokeOpacity,
-            brushType: type,
-            layerId: activeLayerIdRef.current,
-          };
-
-          setUndoStack((prev) => [...prev, strokesRef.current]);
-          setRedoStack([]);
-          setStrokes((prev) => [...prev, newStroke]);
-          currentStrokePoints.current = [];
-          setActivePoints([]);
-        }
+        finishCurrentStroke();
+      },
+      onPanResponderTerminate: () => {
+        finishCurrentStroke();
       },
     })
   ).current;
@@ -444,6 +480,7 @@ export const NoteCanvas: React.FC<NoteCanvasProps> = ({ onSave, onCancel, isSavi
 
       {/* 2. Área del Lienzo Interactivo con Máximo Espacio Central */}
       <View
+        ref={canvasContainerRef}
         style={[styles.canvasFrame, { backgroundColor }]}
         onLayout={(e) => {
           canvasSizeRef.current = {
@@ -482,7 +519,7 @@ export const NoteCanvas: React.FC<NoteCanvasProps> = ({ onSave, onCancel, isSavi
           </View>
         )}
 
-        <Svg style={StyleSheet.absoluteFill}>
+        <Svg style={StyleSheet.absoluteFill} pointerEvents="none">
           {/* Definiciones de máscaras por capa para borrado aislado */}
           <Defs>
             {layers.map((layer) => {
@@ -834,6 +871,11 @@ const getStyles = (colors: ThemeColors, isDark: boolean) =>
     borderColor: colors.cardBorder,
     position: 'relative' as const,
     ...Platform.select({
+      web: {
+        cursor: 'crosshair',
+        touchAction: 'none',
+        userSelect: 'none',
+      } as any,
       ios: {
         shadowColor: colors.shadow,
         shadowOffset: { width: 0, height: 6 },

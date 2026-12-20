@@ -7,6 +7,7 @@ import {
   GestureResponderEvent,
   PanResponderGestureState,
   TouchableOpacity,
+  Platform,
 } from 'react-native';
 import { BrushType } from '@/types/database';
 
@@ -43,9 +44,25 @@ export const BrushSizeSlider: React.FC<BrushSizeSliderProps> = ({
   // Calcula la posición porcentual (0 a 1) según el tamaño actual
   const progress = Math.max(0, Math.min(1, (currentSize - minSize) / (maxSize - minSize)));
 
-  const updateSizeFromX = useCallback(
-    (x: number) => {
+  const updateSizeFromEvent = useCallback(
+    (evt: GestureResponderEvent) => {
       if (trackWidth <= 0) return;
+      const nativeEvt = evt.nativeEvent as any;
+      let x = evt.nativeEvent.locationX;
+
+      if (Platform.OS === 'web' && trackRef.current) {
+        const node = trackRef.current as any;
+        if (node && typeof node.getBoundingClientRect === 'function') {
+          const rect = node.getBoundingClientRect();
+          const clientX =
+            nativeEvt.clientX ??
+            (nativeEvt.touches && nativeEvt.touches[0] ? nativeEvt.touches[0].clientX : nativeEvt.pageX);
+          if (typeof clientX === 'number') {
+            x = clientX - rect.left;
+          }
+        }
+      }
+
       const clampedX = Math.max(0, Math.min(trackWidth, x));
       const ratio = clampedX / trackWidth;
       const newSize = Math.round(minSize + ratio * (maxSize - minSize));
@@ -58,11 +75,13 @@ export const BrushSizeSlider: React.FC<BrushSizeSliderProps> = ({
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
       onPanResponderGrant: (evt: GestureResponderEvent) => {
-        updateSizeFromX(evt.nativeEvent.locationX);
+        updateSizeFromEvent(evt);
       },
       onPanResponderMove: (evt: GestureResponderEvent, _gestureState: PanResponderGestureState) => {
-        updateSizeFromX(evt.nativeEvent.locationX);
+        updateSizeFromEvent(evt);
       },
     })
   ).current;
@@ -111,7 +130,7 @@ export const BrushSizeSlider: React.FC<BrushSizeSliderProps> = ({
         {...panResponder.panHandlers}
       >
         {/* Fondo de la pista con gradiente visual de delgado a grueso */}
-        <View style={styles.trackBackground}>
+        <View style={styles.trackBackground} pointerEvents="none">
           {/* Barra de progreso rellena */}
           <View
             style={[
@@ -126,6 +145,7 @@ export const BrushSizeSlider: React.FC<BrushSizeSliderProps> = ({
 
         {/* La "Bolita" / Knob Interactivo Deslizante */}
         <View
+          pointerEvents="none"
           style={[
             styles.knobThumb,
             {
